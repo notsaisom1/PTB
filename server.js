@@ -27,6 +27,7 @@ const MAX_SCANNERS = 3;
 let scannerCount = 0;
 let scanHistory = []; // ตัวแปรเก็บประวัติการสแกนทั้งหมดใน RAM
 let memberDatabase = []; // ฐานข้อมูลรายชื่อ (รับมาจากหน้าจอ PC)
+const pendingSyncScanners = new Set(); // มือถือที่รอดึงข้อมูลจาก PC
 
 io.on('connection', (socket) => {
     console.log('✅ Connected:', socket.id);
@@ -153,7 +154,50 @@ io.on('connection', (socket) => {
         console.log(`🗑️ Deleted attendee: ${cleanId} on ${date}`);
     });
 
+    // มือถือขอดึงข้อมูลจากจอ PC
+    socket.on('request_pc_sync', () => {
+        if (socket.role !== 'scanner') return;
+
+        pendingSyncScanners.add(socket.id);
+        io.emit('dashboard_sync_request');
+        console.log(`📲 Scanner ${socket.id} requested sync from PC`);
+
+        setTimeout(() => {
+            if (!pendingSyncScanners.has(socket.id)) return;
+            pendingSyncScanners.delete(socket.id);
+            socket.emit('sync_history', scanHistory);
+            socket.emit('sync_from_pc_result', {
+                success: true,
+                totalRecords: scanHistory.length,
+                attendeeCount: 0,
+                pcOnline: false
+            });
+            console.log(`⏱️ PC sync timeout — sent server cache (${scanHistory.length} records) to scanner`);
+        }, 3000);
+    });
+
+    // จอ PC ส่งข้อมูลเสร็จแล้ว
+    socket.on('dashboard_sync_complete', (data) => {
+        if (socket.role !== 'dashboard') return;
+
+        pendingSyncScanners.forEach(scannerId => {
+            const scannerSocket = io.sockets.sockets.get(scannerId);
+            if (scannerSocket) {
+                scannerSocket.emit('sync_history', scanHistory);
+                scannerSocket.emit('sync_from_pc_result', {
+                    success: true,
+                    totalRecords: scanHistory.length,
+                    attendeeCount: data?.attendeeCount || 0,
+                    pcOnline: true
+                });
+            }
+        });
+        pendingSyncScanners.clear();
+        console.log(`✅ PC sync complete — pushed to ${data?.attendeeCount || 0} attendees`);
+    });
+
     socket.on('disconnect', () => {
+        pendingSyncScanners.delete(socket.id);
         console.log('❌ Disconnected:', socket.id);
         if (socket.role === 'scanner') {
             scannerCount--;
